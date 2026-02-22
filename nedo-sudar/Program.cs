@@ -23,36 +23,31 @@ class Program
         Console.OutputEncoding = Encoding.UTF8;
         Console.InputEncoding = Encoding.UTF8;
 
-        // 1. Спрашиваем, сколько папок
         Console.Write("Сколько папок создать: ");
         int folderCount = int.Parse(Console.ReadLine());
 
-        // 2. Собираем названия папок
-        string[] folders = new string[folderCount];
-
-        for (int i = 0; i < folderCount; i++)
+        // Собираем названия папок
+        string[] folders = new string[folderCount+1];
+        folders[0] = "other";
+        for (int i = 1; i < folderCount+1; i++)
         {
-            Console.Write($"Название папки {i + 1}: ");
+            Console.Write($"Название папки {i}: ");
             folders[i] = Console.ReadLine();
         }
 
-        // 3. Получаем путь к рабочему столу
         string desktop = Environment.GetFolderPath(Environment.SpecialFolder.Desktop);
 
-        // 4. Создаём папки
         foreach (var folder in folders)
         {
             Directory.CreateDirectory(Path.Combine(desktop, folder));
         }
-        var createdFolders = folders;
 
-        // 5. Берём все файлы с рабочего стола
         var files = Directory.GetFiles(desktop);
         var directories = Directory.GetDirectories(desktop);
 
         var client = new HttpClient();
 
-        // Сначала двигаем файлы
+        // двигаем файлы
         foreach (var file in files)
         {
             try
@@ -73,12 +68,12 @@ class Program
             }
         }
 
-        // Теперь двигаем папки
+        // двигаем папки
         foreach (var dir in directories)
         {
             string dirName = Path.GetFileName(dir);
 
-            // Чтобы ты случайно не начал складывать папку внутрь самой себя
+            // Чтобы случайно не начало складывать папку внутрь самой себя
             if (Array.Exists(folders, f => f == dirName))
                 continue;
             try
@@ -91,8 +86,9 @@ class Program
 
                 Console.WriteLine($"Папка перемещена: {dirName} -> {chosenFolder}");
             }
-            catch(Exception ex) {
-                Console.WriteLine($"папка не перемещина  {dirName}");
+            catch (Exception ex)
+            {
+                Console.WriteLine($"папка не перемещена  {dirName}");
             }
         }
 
@@ -101,14 +97,20 @@ class Program
 
     static async Task<string> AskModelWhereToPutFile(HttpClient client, string fileName, string[] folders)
     {
+        int [] grade = new int[folders.Length];
+        // Намеренно оцениваем каждую папку отдельным запросом.
+        // Единый промпт со списком папок давал предвзятые результаты
+        // (модель смещалась к первым/последним вариантам в списке).
+        for (int i = 1; i < folders.Length; i++)
+        {
+            string currentFolder = folders[i];
+
         string systemPrompt =
-            $"" +
-            $"Your task is to classify the file \"{fileName}\" into one of the target folders.\n" +
-            $"Allowed folders: ### {string.Join(" | ", folders)} ###\n" +
+                $"Rate how well the file named \"{fileName}\" fits into the folder named \"{currentFolder}\".\n" +
+                $"Use a scale from 1 to 10, where 1 means 'does not fit at all' and 10 means 'perfect fit'.\n" +
             $"Instructions:\n" +
-            $"- Select the one folder that best matches the file content or type.\n" +
-            $"- Your response must consist ONLY of the folder name.\n" +
-            $"- Do not use markdown, quotes, or periods.";
+                $"- Your response must consist ONLY of a single number between 1 and 10.\n" +
+                $"- Do not use any text, markdown, quotes, or periods.";
 
         var request = new
         {
@@ -119,7 +121,6 @@ class Program
         new { role = "user", content = fileName }
     },
             stream = false,
-            // параметры кладутся сюда:
             options = new
             {
                 temperature = 0.0
@@ -135,7 +136,39 @@ class Program
 
         var raw = await response.Content.ReadAsStringAsync();
         var parsed = JsonSerializer.Deserialize<ChatResponse>(raw);
+            Console.WriteLine($"Оценка для папки {currentFolder}: {parsed?.message?.content?.Trim()}");
 
-        return parsed?.message?.content?.Trim();
+            string raw_grade = parsed?.message?.content?.Trim() ?? "0";
+            // Берём только цифры на случай если модель добавила точку или текст
+            raw_grade = System.Text.RegularExpressions.Regex.Match(raw_grade, @"\d+").Value;
+            int.TryParse(raw_grade, out grade[i]);
+
+        }
+
+        // ишем папку с самой большой оценкой
+        int maxIndex = 0;
+        int maxGrade = -1;
+        bool tie = false;
+        for (int i = 0; i < grade.Length; i++)
+        {
+            if (grade[i] > maxGrade)
+            {
+                maxGrade = grade[i];
+                maxIndex = i;
+                tie = false;
+            }
+            else if (grade[i] == maxGrade)
+            {
+                tie = true;
+            }
+        }
+        Console.WriteLine(maxGrade);
+        Console.WriteLine(tie);
+        if (tie || maxGrade<5)
+        {
+            return "other";
+        }
+
+        return folders[maxIndex];
     }
 }
